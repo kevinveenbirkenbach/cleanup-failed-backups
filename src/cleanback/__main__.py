@@ -363,7 +363,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         _print_kept("timeouts", "timeout", timeouts)
         _print_kept("dirval missing", "missing", missing)
         _print_kept("dirval crashed", "crash", crashed)
-        for text in sorted({(r.stderr or r.stdout).splitlines()[-1] for r in crashed if r.stderr or r.stdout}):
+        for text in sorted({(r.stderr or r.stdout).splitlines()[-1] for r in timeouts + missing + crashed if r.stderr or r.stdout}):
             print(f"  dirval says: {text}")
 
         print(

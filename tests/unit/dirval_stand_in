@@ -4,19 +4,21 @@ import signal
 import sys
 from pathlib import Path
 
-match Path(sys.argv[1]).name:
-    case "crash":
-        raise RuntimeError("no answer")
-    case "killed":
-        os.kill(os.getpid(), signal.SIGKILL)
-    case "unstamped":
-        print("Stamp file not found.")
-        sys.exit(3)
-    case "unreadable":
-        print("Generated hash for directory.\nDirectory cannot be read: no answer from the disk")
-        sys.exit(4)
-    case "changed":
-        print("Validation failed. The hash value does not match.")
-        sys.exit(1)
-    case _:
-        print("Validation successful. The hash value matches.")
+name = Path(sys.argv[1]).name
+if name == "crash":
+    raise RuntimeError("no answer")
+if name == "killed":
+    os.kill(os.getpid(), signal.SIGKILL)
+if name == "diskless":
+    print("RuntimeError: disk not found", file=sys.stderr)
+    sys.exit(1)
+if name == "unstamped":
+    print("Stamp file not found.")
+    sys.exit(3)
+if name == "unreadable":
+    print("Generated hash for directory.\nDirectory cannot be read: no answer from the disk")
+    sys.exit(4)
+if name == "changed":
+    print("Validation failed. The hash value does not match.")
+    sys.exit(1)
+print("Validation successful. The hash value matches.")

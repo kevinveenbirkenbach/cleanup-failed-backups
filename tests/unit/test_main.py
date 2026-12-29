@@ -302,6 +302,12 @@ class AnswersOfDirvalTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("dirval says: Directory cannot be read: no answer from the disk\n", out)
 
+    def test_the_reason_is_shown_when_it_reads_like_a_missing_dirval(self):
+        rc, out, left = self.clean("diskless")
+        self.assertEqual(left, ["diskless"])
+        self.assertEqual(rc, 1)
+        self.assertIn("dirval says: RuntimeError: disk not found\n", out)
+
     def test_a_backup_without_a_stamp_is_listed_and_stays(self):
         rc, out, left = self.clean("good", "unstamped")
         self.assertEqual(left, ["good", "unstamped"])
