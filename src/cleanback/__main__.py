@@ -9,7 +9,8 @@ Validates backup subdirectories under:
 
 For each subdirectory:
 - Runs `dirval <subdir> --validate`.
-- If validation fails, it lists the contents and asks whether to delete.
+- If dirval says that the validation failed, it lists the contents and asks
+  whether to delete. Any other answer of dirval deletes nothing.
 - With --yes, deletions happen automatically (no prompt).
 
 Parallelism:
@@ -286,8 +287,36 @@ def _is_dirval_missing(res: ValidationResult) -> bool:
 
 
 def _is_invalid(res: ValidationResult) -> bool:
-    # dirval: 0 = ok, 1 = invalid, others = infra errors (timeout/missing/etc.)
-    return res.returncode == 1
+    return res.returncode == 1 and "Validation failed" in res.stdout
+
+
+def _is_unstamped(res: ValidationResult) -> bool:
+    return res.returncode == 3
+
+
+def _is_crash(res: ValidationResult) -> bool:
+    return not (
+        res.ok
+        or _is_invalid(res)
+        or _is_unstamped(res)
+        or _is_timeout(res)
+        or _is_dirval_missing(res)
+    )
+
+
+def _print_kept(title: str, label: str, kept: List[ValidationResult]) -> None:
+    """
+    title: What happened to the directories.
+    label: Word in front of each directory.
+    kept: Results of the directories that stay.
+    """
+    if not kept:
+        return
+    print(f"- {title}: {len(kept)} (will NOT delete these)")
+    for res in kept[:10]:
+        print(f"  {label}: {res.subdir}")
+    if len(kept) > 10:
+        print(f"  ... (+{len(kept) - 10} more)")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -313,6 +342,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     invalids = [r for r in results if _is_invalid(r)]
     timeouts = [r for r in results if _is_timeout(r)]
     missing = [r for r in results if _is_dirval_missing(r)]
+    unstamped = [r for r in results if _is_unstamped(r)]
+    crashed = [r for r in results if _is_crash(r)]
 
     deleted = 0
     if invalids:
@@ -320,32 +351,31 @@ def main(argv: Optional[List[str]] = None) -> int:
         deleted = process_deletions(invalids, assume_yes=args.yes)
 
     ok_count = sum(1 for r in results if r.ok)
+    summary = f"\nSummary: deleted={deleted}, invalid={len(invalids)}, ok={ok_count}"
 
-    if timeouts or missing:
+    if unstamped:
+        print("\nBackups that nobody can validate:")
+        _print_kept("without a usable stamp", "no stamp", unstamped)
+        summary += f", unstamped={len(unstamped)}"
+
+    if timeouts or missing or crashed:
         print("\nERROR: validation infrastructure problem detected.")
-        if timeouts:
-            print(f"- timeouts: {len(timeouts)} (will NOT delete these)")
-            for r in timeouts[:10]:
-                print(f"  timeout: {r.subdir}")
-            if len(timeouts) > 10:
-                print(f"  ... (+{len(timeouts) - 10} more)")
-        if missing:
-            print(f"- dirval missing: {len(missing)} (will NOT delete these)")
-            for r in missing[:10]:
-                print(f"  missing: {r.subdir}")
-            if len(missing) > 10:
-                print(f"  ... (+{len(missing) - 10} more)")
+        _print_kept("timeouts", "timeout", timeouts)
+        _print_kept("dirval missing", "missing", missing)
+        _print_kept("dirval crashed", "crash", crashed)
+        for text in sorted({(r.stderr or r.stdout).splitlines()[-1] for r in crashed if r.stderr or r.stdout}):
+            print(f"  dirval says: {text}")
 
         print(
-            f"\nSummary: deleted={deleted}, invalid={len(invalids)}, ok={ok_count}, timeouts={len(timeouts)}, missing={len(missing)}"
+            f"{summary}, timeouts={len(timeouts)}, missing={len(missing)}, crashed={len(crashed)}"
         )
         return 1
 
-    if not invalids:
+    if not invalids and not unstamped:
         print("\nAll directories validated successfully. No action required.")
         return 0
 
-    print(f"\nSummary: deleted={deleted}, invalid={len(invalids)}, ok={ok_count}")
+    print(summary)
     return 0
 
 

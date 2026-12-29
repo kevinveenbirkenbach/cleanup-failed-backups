@@ -106,10 +106,11 @@ Scans:
 | `--dirval-cmd <cmd>` | Path or name of `dirval` executable (default: `dirval`)                               |
 | `--workers <n>`      | Number of parallel validator workers (default: CPU count, minimum 2)                  |
 | `--timeout <sec>`    | Per-directory validation timeout in seconds (float supported, default: `300.0`)       |
-| `--yes`              | Non-interactive mode: automatically delete **invalid** backups (dirval rc=1 only)     |
+| `--yes`              | Non-interactive mode: automatically delete **invalid** backups only                  |
 | `--force-keep <n>`   | In `--all` mode: skip the last *n* timestamp subdirectories inside each backup folder |
 
 > **Note:** Backups affected by timeouts or infrastructure errors are **never deleted automatically**, even when `--yes` is used.
+> `dirval` may read every file of a backup, so choose `--timeout` by the size of the largest one.
 
 ---
 
@@ -139,10 +140,11 @@ cleanback \
 ## 🔒 Safety & Design Notes
 
 * **Validation and deletion are strictly separated**
-* Only backups explicitly marked **invalid by `dirval`** are eligible for deletion
+* Only backups explicitly marked **invalid by `dirval`** are eligible for deletion: exit code 1 together with the sentence `Validation failed`
+* Backups **without a usable stamp** (exit code 3) are listed and stay
 * **Timeouts and infrastructure errors are NOT treated as invalid backups**
 * Backups affected by timeouts are **never deleted automatically**
-* Infrastructure problems (timeouts, missing `dirval`) cause a **non-zero exit code**
+* Infrastructure problems (timeouts, a missing or a crashed `dirval`) cause a **non-zero exit code**
 * Deletions require confirmation unless `--yes` is specified
 * Tests never touch the host filesystem (E2E tests run inside Docker only)
 
@@ -156,8 +158,8 @@ This design makes `cleanback` safe for unattended operation on production system
 
 | Exit code | Meaning                                                            |
 | --------- | ------------------------------------------------------------------ |
-| `0`       | All backups valid, or invalid backups were successfully removed    |
-| `1`       | Validation infrastructure problem (e.g. timeout, missing `dirval`) |
+| `0`       | All backups valid, invalid ones removed, or backups without a stamp listed |
+| `1`       | Validation infrastructure problem (timeout, missing or crashed `dirval`) |
 | `2`       | CLI usage or configuration error                                   |
 
 This makes the tool suitable for **CI pipelines**, **systemd services**, and other automation.

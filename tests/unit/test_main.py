@@ -43,7 +43,7 @@ def main():
         return 0
 
     # otherwise -> fail
-    print("failed")
+    print("Validation failed. The hash value does not match.")
     return 1
 
 if __name__ == "__main__":
@@ -258,6 +258,56 @@ class CleanupBackupsUsingDirvalTests(unittest.TestCase):
         self.assertEqual(rc, 0, msg=err or out)
         self.assertFalse(self.badY.exists(), "badY should be deleted")
         self.assertTrue(self.goodX.exists())
+
+
+class AnswersOfDirvalTests(unittest.TestCase):
+    def clean(self, *names):
+        """
+        names: Backups to create; dirval_stand_in answers by the name.
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            backups = Path(folder) / "ID" / "backup-docker-to-local"
+            for name in names:
+                (backups / name).mkdir(parents=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = main.main(
+                    [
+                        "--backups-root",
+                        folder,
+                        "--all",
+                        "--dirval-cmd",
+                        str(Path(__file__).with_name("dirval_stand_in")),
+                        "--yes",
+                    ]
+                )
+            return rc, out.getvalue(), sorted(path.name for path in backups.iterdir())
+
+    def test_a_backup_stays_when_dirval_crashes(self):
+        rc, out, left = self.clean("crash", "changed", "good")
+        self.assertEqual(left, ["crash", "good"])
+        self.assertEqual(rc, 1)
+        self.assertIn("dirval crashed: 1", out)
+        self.assertIn("RuntimeError: no answer", out)
+
+    def test_a_killed_dirval_is_reported(self):
+        rc, out, left = self.clean("killed")
+        self.assertEqual(left, ["killed"])
+        self.assertEqual(rc, 1)
+        self.assertIn("dirval crashed: 1", out)
+
+    def test_a_backup_that_cannot_be_read_stays_and_the_reason_is_shown(self):
+        rc, out, left = self.clean("unreadable")
+        self.assertEqual(left, ["unreadable"])
+        self.assertEqual(rc, 1)
+        self.assertIn("dirval says: Directory cannot be read: no answer from the disk\n", out)
+
+    def test_a_backup_without_a_stamp_is_listed_and_stays(self):
+        rc, out, left = self.clean("good", "unstamped")
+        self.assertEqual(left, ["good", "unstamped"])
+        self.assertEqual(rc, 0)
+        self.assertRegex(out, r"no stamp: .*/unstamped\n")
+        self.assertNotIn("All directories validated successfully", out)
 
 
 if __name__ == "__main__":

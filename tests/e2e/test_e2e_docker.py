@@ -31,7 +31,7 @@ def main():
         print("ok")
         return 0
 
-    print("failed")
+    print("Validation failed. The hash value does not match.")
     return 1
 
 if __name__ == "__main__":
