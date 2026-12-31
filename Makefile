@@ -10,7 +10,7 @@ test: test-unit test-e2e
 
 test-unit:
 	@echo ">> Running tests"
-	@python3 -m unittest -v tests/unit/test_main.py
+	@python3 -m unittest discover -v -s tests/unit
 
 test-e2e:
 	docker build -f tests/e2e/Dockerfile.e2e -t cleanback-e2e .

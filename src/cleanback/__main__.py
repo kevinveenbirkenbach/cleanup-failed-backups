@@ -22,14 +22,15 @@ from __future__ import annotations
 
 import argparse
 import multiprocessing
-import shutil
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional
+
+from cleanback.deletion import Identity, delete_path, identity_of, shown
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,11 @@ class ValidationResult:
 def _sorted_timestamp_subdirs(path: Path) -> List[Path]:
     # Timestamp-like folder names sort correctly lexicographically.
     # We keep it simple: sort by name.
-    return sorted([p for p in path.iterdir() if p.is_dir()], key=lambda p: p.name)
+    return sorted([p for p in path.iterdir() if _is_own_dir(p)], key=lambda p: p.name)
+
+
+def _is_own_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
 
 
 def _apply_force_keep(subdirs: List[Path], force_keep: int) -> List[Path]:
@@ -64,6 +69,7 @@ def discover_target_subdirs(
       - If --all: for each <root>/* that has backup-docker-to-local, include its subdirs
     force_keep:
       - Skips the last N timestamp subdirectories inside each backup-docker-to-local folder.
+    Links below the root are never followed.
     """
     targets: List[Path] = []
     if force_keep < 0:
@@ -74,21 +80,23 @@ def discover_target_subdirs(
 
     if all_mode:
         backup_folders = sorted(
-            [p for p in backups_root.iterdir() if p.is_dir()],
+            [p for p in backups_root.iterdir() if _is_own_dir(p)],
             key=lambda p: p.name,
         )
         for backup_folder in backup_folders:
             candidate = backup_folder / "backup-docker-to-local"
-            if candidate.is_dir():
+            if _is_own_dir(candidate):
                 subdirs = _sorted_timestamp_subdirs(candidate)
                 subdirs = _apply_force_keep(subdirs, force_keep)
                 targets.extend(subdirs)
     else:
         if not backup_id:
             raise ValueError("Either --id or --all must be provided.")
+        if Path(backup_id).is_absolute() or ".." in Path(backup_id).parts:
+            raise ValueError("--id must name a folder below the backups root")
         base = backups_root / backup_id / "backup-docker-to-local"
-        if not base.is_dir():
-            raise FileNotFoundError(f"Directory does not exist: {base}")
+        if not (_is_own_dir(base.parent) and _is_own_dir(base)):
+            raise FileNotFoundError(f"Directory does not exist or is a link: {base}")
         subdirs = _sorted_timestamp_subdirs(base)
         subdirs = _apply_force_keep(subdirs, force_keep)
         targets = subdirs
@@ -104,7 +112,7 @@ def run_dirval_validate(
         <dirval_cmd> "<SUBDIR>" --validate
     Return ValidationResult with ok = (returncode == 0).
     """
-    cmd = [dirval_cmd, str(subdir), "--validate"]
+    cmd = [dirval_cmd, str(subdir.absolute()), "--validate"]
     try:
         proc = subprocess.run(
             cmd,
@@ -112,6 +120,7 @@ def run_dirval_validate(
             stderr=subprocess.PIPE,
             check=False,
             text=True,
+            errors="backslashreplace",
             timeout=timeout,
         )
         return ValidationResult(
@@ -129,12 +138,12 @@ def run_dirval_validate(
             stderr=f"dirval timed out after {timeout}s",
             stdout="",
         )
-    except FileNotFoundError:
+    except OSError as error:
         return ValidationResult(
             subdir=subdir,
             ok=False,
             returncode=127,
-            stderr=f"dirval not found (dirval-cmd: {dirval_cmd})",
+            stderr=f"dirval cannot be started (dirval-cmd: {dirval_cmd}): {error}",
             stdout="",
         )
 
@@ -159,7 +168,7 @@ def parallel_validate(
         for fut in as_completed(future_map):
             res = fut.result()
             status = "ok" if res.ok else "error"
-            print(f"[{status}] {res.subdir}")
+            print(f"[{status}] {shown(res.subdir)}")
             results.append(res)
 
     elapsed = time.time() - start
@@ -171,12 +180,12 @@ def print_dir_listing(path: Path, max_items: int = 50) -> None:
     try:
         entries = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
     except Exception as e:
-        print(f"  (unable to list: {e})")
+        print(f"  (unable to list: {shown(e)})")
         return
 
     for i, entry in enumerate(entries):
         typ = "<DIR>" if entry.is_dir() else "     "
-        print(f"  {typ} {entry.name}")
+        print(f"  {typ} {shown(entry.name)}")
         if i + 1 >= max_items and len(entries) > i + 1:
             print(f"  ... (+{len(entries) - (i + 1)} more)")
             break
@@ -189,23 +198,20 @@ def confirm(prompt: str) -> bool:
         return False
 
 
-def delete_path(path: Path) -> Tuple[Path, bool, Optional[str]]:
-    try:
-        shutil.rmtree(path)
-        return path, True, None
-    except Exception as e:
-        return path, False, str(e)
-
-
-def process_deletions(failures: List[ValidationResult], assume_yes: bool) -> int:
+def process_deletions(
+    failures: List[ValidationResult],
+    assume_yes: bool,
+    backups_root: Path,
+    identities: Dict[Path, Optional[Identity]],
+) -> int:
     deleted_count = 0
     for res in failures:
         print("\n" + "=" * 80)
-        print(f"Validation failed for: {res.subdir}")
+        print(f"Validation failed for: {shown(res.subdir)}")
         if res.stderr:
-            print(f"stderr: {res.stderr}")
+            print(f"stderr: {shown(res.stderr)}")
         if res.stdout:
-            print(f"stdout: {res.stdout}")
+            print(f"stdout: {shown(res.stdout)}")
         print("Contents:")
         print_dir_listing(res.subdir)
 
@@ -213,13 +219,13 @@ def process_deletions(failures: List[ValidationResult], assume_yes: bool) -> int
         if not should_delete:
             continue
 
-        print(f"Deleting: {res.subdir}")
-        path, ok, err = delete_path(res.subdir)
-        if ok:
-            print(f"Deleted: {path}")
+        print(f"Deleting: {shown(res.subdir)}")
+        reason = delete_path(backups_root, res.subdir, identities[res.subdir])
+        if reason is None:
+            print(f"Deleted: {shown(res.subdir)}")
             deleted_count += 1
         else:
-            print(f"Failed to delete {path}: {err}")
+            print(f"Failed to delete {shown(res.subdir)}: {shown(reason)}")
 
     return deleted_count
 
@@ -279,15 +285,17 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 def _is_timeout(res: ValidationResult) -> bool:
-    return res.returncode == 124 or "timed out" in (res.stderr or "").lower()
+    return res.returncode == 124
 
 
 def _is_dirval_missing(res: ValidationResult) -> bool:
-    return res.returncode == 127 or "not found" in (res.stderr or "").lower()
+    return res.returncode == 127
 
 
 def _is_invalid(res: ValidationResult) -> bool:
-    return res.returncode == 1 and "Validation failed" in res.stdout
+    return res.returncode == 1 and any(
+        line.startswith("Validation failed") for line in res.stdout.splitlines()[-1:]
+    )
 
 
 def _is_unstamped(res: ValidationResult) -> bool:
@@ -314,7 +322,7 @@ def _print_kept(title: str, label: str, kept: List[ValidationResult]) -> None:
         return
     print(f"- {title}: {len(kept)} (will NOT delete these)")
     for res in kept[:10]:
-        print(f"  {label}: {res.subdir}")
+        print(f"  {label}: {shown(res.subdir)}")
     if len(kept) > 10:
         print(f"  ... (+{len(kept) - 10} more)")
 
@@ -330,13 +338,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             int(args.force_keep),
         )
     except Exception as e:
-        print(f"ERROR: {e}", file=sys.stderr)
+        print(f"ERROR: {shown(e)}", file=sys.stderr)
         return 2
 
     if not subdirs:
         print("No subdirectories to validate. Nothing to do.")
         return 0
 
+    identities = {subdir: identity_of(args.backups_root, subdir) for subdir in subdirs}
     results = parallel_validate(subdirs, args.dirval_cmd, args.workers, args.timeout)
 
     invalids = [r for r in results if _is_invalid(r)]
@@ -348,7 +357,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     deleted = 0
     if invalids:
         print(f"\n{len(invalids)} directory(ies) are invalid (dirval rc=1).")
-        deleted = process_deletions(invalids, assume_yes=args.yes)
+        deleted = process_deletions(
+            invalids, args.yes, args.backups_root, identities
+        )
 
     ok_count = sum(1 for r in results if r.ok)
     summary = f"\nSummary: deleted={deleted}, invalid={len(invalids)}, ok={ok_count}"
@@ -364,7 +375,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         _print_kept("dirval missing", "missing", missing)
         _print_kept("dirval crashed", "crash", crashed)
         for text in sorted({(r.stderr or r.stdout).splitlines()[-1] for r in timeouts + missing + crashed if r.stderr or r.stdout}):
-            print(f"  dirval says: {text}")
+            print(f"  dirval says: {shown(text)}")
 
         print(
             f"{summary}, timeouts={len(timeouts)}, missing={len(missing)}, crashed={len(crashed)}"

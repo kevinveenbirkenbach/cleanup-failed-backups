@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 
-FAKE_TIMEOUT_SLEEP = 0.3
-SHORT_TIMEOUT = "0.1"
+FAKE_TIMEOUT_SLEEP = 60
+SHORT_TIMEOUT = "3"
 
 FAKE_DIRVAL = f"""#!/usr/bin/env python3
 import sys, time, argparse, pathlib
@@ -43,13 +43,14 @@ class CleanbackE2EForceKeepTests(unittest.TestCase):
     E2E test that validates --force-keep in --all mode.
 
     The current behavior is:
-    - In --all mode, cleanback discovers each /Backups/<ID>/backup-docker-to-local/*
+    - In --all mode, cleanback discovers each <root>/<ID>/backup-docker-to-local/*
     - Within each backup-docker-to-local folder, subdirs are sorted by name
     - With --force-keep N, the last N subdirs in that folder are skipped (kept)
 
-    This test creates two backup folders under /Backups so --all can find them:
-      /Backups/<prefix>-01/backup-docker-to-local/{good,bad}
-      /Backups/<prefix>-02/backup-docker-to-local/{good,bad}
+    This test creates two backup folders under a root of its own, because --all --yes
+    deletes in every folder of the root:
+      <root>/<prefix>-01/backup-docker-to-local/{good,bad}
+      <root>/<prefix>-02/backup-docker-to-local/{good,bad}
 
     With --force-keep 1:
     - In each folder, "good" is the last (sorted) and is skipped (kept)
@@ -57,8 +58,9 @@ class CleanbackE2EForceKeepTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.backups_root = Path("/Backups")
-        self.backups_root.mkdir(parents=True, exist_ok=True)
+        folder = tempfile.TemporaryDirectory(prefix="cleanback-backups-")
+        self.addCleanup(folder.cleanup)
+        self.backups_root = Path(folder.name)
 
         # Unique prefix to avoid collisions across runs
         self.prefix = f"E2EKEEP-{os.getpid()}"
@@ -69,7 +71,7 @@ class CleanbackE2EForceKeepTests(unittest.TestCase):
         self.dirval.write_text(FAKE_DIRVAL, encoding="utf-8")
         self.dirval.chmod(0o755)
 
-        # Two backup folders directly under /Backups (so --all can discover them)
+        # Two backup folders directly under the root (so --all can discover them)
         self.b1 = self.backups_root / f"{self.prefix}-01" / "backup-docker-to-local"
         self.b2 = self.backups_root / f"{self.prefix}-02" / "backup-docker-to-local"
         self.b1.mkdir(parents=True, exist_ok=True)
@@ -141,7 +143,7 @@ class CleanbackE2EForceKeepTests(unittest.TestCase):
             "-m",
             "cleanback",
             "--backups-root",
-            "/Backups",
+            str(self.backups_root),
             "--all",
             "--force-keep",
             "1",

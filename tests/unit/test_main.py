@@ -14,10 +14,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from cleanback import __main__ as main  # noqa: E402
 
 # Keep tests snappy but reliable:
-# - "timeout" dirs sleep 0.3s in fake dirval
-# - we pass --timeout 0.1s -> they will time out
-FAKE_TIMEOUT_SLEEP = 0.3  # 300 ms
-SHORT_TIMEOUT = "0.1"  # 100 ms
+# - "timeout" dirs sleep far longer in fake dirval than any timeout
+# - the others have --timeout seconds to start, also on a busy machine
+FAKE_TIMEOUT_SLEEP = 60
+SHORT_TIMEOUT = "3"
 
 FAKE_DIRVAL = f"""#!/usr/bin/env python3
 import sys, time, argparse, pathlib

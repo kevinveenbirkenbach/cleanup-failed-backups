@@ -54,6 +54,7 @@ pip install -e .
 ## 🔧 Requirements
 
 * Python **3.8+**
+* Linux, with `/proc` mounted
 * Read/write access to the backups root directory tree (e.g. `/Backups`)
 * `dirval` (installed automatically via pip dependency)
 
@@ -107,7 +108,7 @@ Scans:
 | `--workers <n>`      | Number of parallel validator workers (default: CPU count, minimum 2)                  |
 | `--timeout <sec>`    | Per-directory validation timeout in seconds (float supported, default: `300.0`)       |
 | `--yes`              | Non-interactive mode: automatically delete **invalid** backups only                  |
-| `--force-keep <n>`   | In `--all` mode: skip the last *n* timestamp subdirectories inside each backup folder |
+| `--force-keep <n>`   | Skip the last *n* timestamp subdirectories, sorted by name, inside each backup folder |
 
 > **Note:** Backups affected by timeouts or infrastructure errors are **never deleted automatically**, even when `--yes` is used.
 > `dirval` may read every file of a backup, so choose `--timeout` by the size of the largest one.
@@ -146,6 +147,10 @@ cleanback \
 * Backups affected by timeouts are **never deleted automatically**
 * Infrastructure problems (timeouts, a missing or a crashed `dirval`) cause a **non-zero exit code**
 * Deletions require confirmation unless `--yes` is specified
+* **Links below the backups root are never followed**: a linked folder is left out, and `--id` cannot leave the root
+* Only the directory that was validated is deleted: when another one took its place in the meantime, it stays
+* An invalid backup that **cannot be read completely** stays, because its verdict proves nothing
+* Control characters in names and in the output of `dirval` are shown escaped
 * Tests never touch the host filesystem (E2E tests run inside Docker only)
 
 This design makes `cleanback` safe for unattended operation on production systems.

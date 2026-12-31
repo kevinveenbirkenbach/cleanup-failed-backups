@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 
-FAKE_TIMEOUT_SLEEP = 0.3
-SHORT_TIMEOUT = "0.1"
+FAKE_TIMEOUT_SLEEP = 60
+SHORT_TIMEOUT = "3"
 
 
 FAKE_DIRVAL = f"""#!/usr/bin/env python3

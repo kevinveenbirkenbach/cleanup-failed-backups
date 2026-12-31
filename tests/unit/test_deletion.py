@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from cleanback import __main__ as main  # noqa: E402
+from cleanback.deletion import delete_path, identity_of, shown  # noqa: E402
+
+STAND_IN = Path(__file__).with_name("dirval_stand_in")
+
+
+class Folders(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name, "root")
+        self.backups = self.root / "ID" / "backup-docker-to-local"
+        self.backup = self.make(self.backups / "changed")
+        self.outside = Path(folder.name, "outside")
+        self.foreign = self.make(self.outside / "backup-docker-to-local" / "changed")
+
+    def make(self, path):
+        path.mkdir(parents=True)
+        (path / "data").write_text("1", encoding="utf-8")
+        return path
+
+    def clean(self, *scope):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--backups-root", str(self.root), *(scope or ["--all"]), "--dirval-cmd", str(STAND_IN), "--yes"]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main.main(argv)
+        return rc, out.getvalue() + err.getvalue()
+
+
+class DeletePathTests(Folders):
+    def test_the_validated_directory_goes(self):
+        identity = identity_of(self.root, self.backup)
+        self.assertIsNone(delete_path(self.root, self.backup, identity))
+        self.assertFalse(self.backup.exists())
+
+    def test_a_link_put_in_the_way_after_the_validation_leads_nowhere(self):
+        identity = identity_of(self.root, self.backup)
+        self.backups.rename(self.root / "moved")
+        self.backups.symlink_to(self.foreign.parent)
+        self.assertIsNotNone(delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.foreign / "data").exists())
+
+    def test_another_directory_in_the_same_place_stays(self):
+        identity = identity_of(self.root, self.backup)
+        self.backup.rename(self.root / "moved")
+        self.make(self.backup)
+        self.assertIn("not the directory", delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+    def test_a_directory_swapped_in_while_the_backup_is_read_stays(self):
+        identity = identity_of(self.root, self.backup)
+
+        def swap(_folder):
+            self.backup.rename(self.root / "moved")
+            self.make(self.backup)
+            return []
+
+        with mock.patch("cleanback.deletion._unreadable_in", swap):
+            self.assertIn("not the directory", delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+    def test_a_backup_nested_too_deep_is_reported(self):
+        identity = identity_of(self.root, self.backup)
+        with mock.patch("shutil.rmtree", side_effect=RecursionError("too deep")):
+            self.assertEqual(delete_path(self.root, self.backup, identity), "too deep")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_backup_that_cannot_be_read_completely_stays(self):
+        locked = self.make(self.backup / "locked")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        identity = identity_of(self.root, self.backup)
+        self.assertIn("cannot be read", delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+
+class RunTests(Folders):
+    def test_linked_folders_are_left_out(self):
+        (self.root / "LINKED").symlink_to(self.outside)
+        (self.root / "HALF").mkdir()
+        (self.root / "HALF" / "backup-docker-to-local").symlink_to(self.foreign.parent)
+        (self.backups / "leaf").symlink_to(self.foreign)
+        rc, out = self.clean()
+        self.assertEqual(rc, 0, msg=out)
+        self.assertFalse(self.backup.exists())
+        self.assertTrue((self.foreign / "data").exists())
+
+    def test_a_linked_leaf_takes_no_place_of_the_backups_to_keep(self):
+        (self.backups / "latest").symlink_to(self.backup)
+        self.clean("--all", "--force-keep", "1")
+        self.assertTrue(self.backup.exists())
+
+    def test_an_id_cannot_leave_the_root(self):
+        (self.root / "LINKED").symlink_to(self.outside)
+        for name in ("../outside", str(self.outside), "LINKED"):
+            with self.subTest(name):
+                self.assertEqual(self.clean("--id", name)[0], 2)
+                self.assertTrue((self.foreign / "data").exists())
+
+    def test_a_name_that_is_no_text_does_not_stop_the_run(self):
+        os.mkdir(os.fsencode(self.backups) + b"/\xff")
+        rc, out = self.clean()
+        self.assertEqual(rc, 0, msg=out)
+        self.assertFalse(self.backup.exists())
+        self.assertIn("\\udcff", out)
+
+    def test_a_name_cannot_add_a_line_to_the_output(self):
+        (self.backup / "a\nSummary: deleted=0\x1b[2K").mkdir()
+        _, out = self.clean()
+        self.assertNotIn("\nSummary: deleted=0", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_only_the_last_line_of_dirval_is_its_verdict(self):
+        self.backup.rename(self.backups / "Validation failed")
+        rc, out = self.clean()
+        self.assertEqual(rc, 1)
+        self.assertTrue((self.backups / "Validation failed").exists(), msg=out)
+
+    def test_a_dirval_that_may_not_run_deletes_nothing(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = main.main(["--backups-root", str(self.root), "--all", "--dirval-cmd", str(self.backup / "data"), "--yes"])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot be started", out.getvalue())
+        self.assertTrue(self.backup.exists())
+
+
+class ShownTests(unittest.TestCase):
+    def test_letters_stay_and_control_characters_are_escaped(self):
+        self.assertEqual(shown("Jörg ✔ a\r\nb\x1b"), "Jörg ✔ a\\r\\nb\\x1b")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

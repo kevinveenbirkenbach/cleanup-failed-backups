@@ -18,6 +18,9 @@ if name == "unstamped":
 if name == "unreadable":
     print("Generated hash for directory.\nDirectory cannot be read: no answer from the disk")
     sys.exit(4)
+if name == "Validation failed":
+    print(f"{name}\nThe stamp is no object.")
+    sys.exit(1)
 if name == "changed":
     print("Validation failed. The hash value does not match.")
     sys.exit(1)
