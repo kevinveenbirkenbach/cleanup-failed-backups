@@ -158,7 +158,7 @@ This design makes `cleanback` safe for unattended operation on production system
 
 | Exit code | Meaning                                                            |
 | --------- | ------------------------------------------------------------------ |
-| `0`       | All backups valid, invalid ones removed, or backups without a stamp listed |
+| `0`       | No validation infrastructure problem. An invalid backup is still there when its deletion failed or was declined: compare `deleted` and `invalid` in the summary. Backups without a usable stamp are only listed |
 | `1`       | Validation infrastructure problem (timeout, missing or crashed `dirval`) |
 | `2`       | CLI usage or configuration error                                   |
 
