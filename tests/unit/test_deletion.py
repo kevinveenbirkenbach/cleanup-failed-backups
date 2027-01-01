@@ -84,6 +84,17 @@ class DeletePathTests(Folders):
             self.assertIsNotNone(delete_path(self.root, self.backup, identity))
         self.assertTrue((self.backup / "data").exists())
 
+    def test_an_empty_directory_swapped_in_during_the_deletion_stays(self):
+        identity = identity_of(self.root, self.backup)
+
+        def swap(_folder):
+            self.backup.rename(self.root / "moved")
+            self.backup.mkdir()
+
+        with mock.patch("cleanback.deletion._empty", swap):
+            self.assertIn("took its place", delete_path(self.root, self.backup, identity))
+        self.assertTrue(self.backup.exists())
+
     def test_a_directory_that_changed_since_the_validation_stays(self):
         identity = identity_of(self.root, self.backup)
         time.sleep(0.05)

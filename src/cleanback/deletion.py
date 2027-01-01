@@ -94,6 +94,8 @@ def delete_path(
             if mounted:
                 return f"something is mounted in it: {mounted[0]}"
             _empty(own)
+            if _identity_in(parent, path.name)[:2] != identity[:2]:
+                return "another directory took its place while it was deleted"
             os.rmdir(path.name, dir_fd=parent)
     except (OSError, RecursionError) as error:
         return str(error)
