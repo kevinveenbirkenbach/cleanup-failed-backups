@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
-Identity = Tuple[int, int]
+Identity = Tuple[int, int, int]
 
 FOLDER = os.O_RDONLY | os.O_DIRECTORY
+MOUNTS = Path("/proc/self/mountinfo")
 
 
 def shown(text: object) -> str:
@@ -44,16 +46,20 @@ def _parent_of(backups_root: Path, subdir: Path) -> Iterator[int]:
         os.close(held)
 
 
+def _identity(found: os.stat_result) -> Identity:
+    # A new directory can get the inode number of a deleted one, the time of its last change it cannot.
+    return found.st_dev, found.st_ino, found.st_ctime_ns
+
+
 def _identity_in(parent: int, name: str) -> Identity:
-    found = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    return found.st_dev, found.st_ino
+    return _identity(os.stat(name, dir_fd=parent, follow_symlinks=False))
 
 
 def identity_of(backups_root: Path, subdir: Path) -> Optional[Identity]:
     """
     Returns:
-        Device and inode of the directory; None when it cannot be reached
-        without following a link.
+        Device, inode and last change of the directory; None when it cannot
+        be reached without following a link.
     """
     try:
         with _parent_of(backups_root, subdir) as parent:
@@ -75,19 +81,56 @@ def delete_path(
         None when the directory is gone, else why it is still there.
     """
     try:
-        with _parent_of(backups_root, path) as parent:
-            # The descriptor keeps the way to the directory, whatever its path means by now.
-            held = f"/proc/self/fd/{parent}/{path.name}"
-            unread = _unreadable_in(held)
-            # Reading a large backup takes long, so the identity is compared only after it.
-            if identity is None or _identity_in(parent, path.name) != identity:
-                return "it is not the directory that was validated"
+        with _parent_of(backups_root, path) as parent, _held(parent, path.name) as own:
+            unread = _unreadable_in(f"/proc/self/fd/{own}")
+            # Reading a large backup takes long, so the name is compared only after it.
+            if identity is None or not (
+                _identity(os.fstat(own)) == _identity_in(parent, path.name) == identity
+            ):
+                return "it is not the directory that was validated, or it changed since"
             if unread:
                 return f"it cannot be read completely, so the verdict proves nothing: {unread[0]}"
-            shutil.rmtree(held)
+            mounted = _mounted_in(own)
+            if mounted:
+                return f"something is mounted in it: {mounted[0]}"
+            _empty(own)
+            os.rmdir(path.name, dir_fd=parent)
     except (OSError, RecursionError) as error:
         return str(error)
     return None
+
+
+@contextmanager
+def _held(parent: int, name: str) -> Iterator[int]:
+    held = os.open(name, FOLDER | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield held
+    finally:
+        os.close(held)
+
+
+def _mounted_in(folder: int) -> List[str]:
+    """
+    Returns:
+        Every mount point at or below the folder. The kernel writes space,
+        tab, newline and backslash of a path in octal, and all else as it is.
+    """
+    here = os.path.join(os.readlink(f"/proc/self/fd/{folder}"), "")
+    points = [
+        os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda code: bytes([int(code[1], 8)]), line.split(b" ")[4]))
+        for line in MOUNTS.read_bytes().split(b"\n")[:-1]
+    ]
+    return [point for point in points if os.path.join(point, "").startswith(here)]
+
+
+def _empty(folder: int) -> None:
+    with os.scandir(folder) as entries:
+        content = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+    for name, is_folder in content:
+        if is_folder:
+            shutil.rmtree(f"/proc/self/fd/{folder}/{name}")
+        else:
+            os.unlink(name, dir_fd=folder)
 
 
 def _unreadable_in(folder: str) -> List[OSError]:

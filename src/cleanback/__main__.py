@@ -94,8 +94,10 @@ def discover_target_subdirs(
             raise ValueError("Either --id or --all must be provided.")
         if Path(backup_id).is_absolute() or ".." in Path(backup_id).parts:
             raise ValueError("--id must name a folder below the backups root")
-        base = backups_root / backup_id / "backup-docker-to-local"
-        if not (_is_own_dir(base.parent) and _is_own_dir(base)):
+        below = Path(backup_id, "backup-docker-to-local")
+        base = backups_root / below
+        folders = [below, *list(below.parents)[:-1]]
+        if not all(_is_own_dir(backups_root / folder) for folder in folders):
             raise FileNotFoundError(f"Directory does not exist or is a link: {base}")
         subdirs = _sorted_timestamp_subdirs(base)
         subdirs = _apply_force_keep(subdirs, force_keep)

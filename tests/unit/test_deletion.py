@@ -4,6 +4,7 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -71,7 +72,46 @@ class DeletePathTests(Folders):
             self.assertIn("not the directory", delete_path(self.root, self.backup, identity))
         self.assertTrue((self.backup / "data").exists())
 
+    def test_a_directory_swapped_in_after_the_last_comparison_keeps_its_files(self):
+        identity = identity_of(self.root, self.backup)
+
+        def swap(_parent, _name):
+            self.backup.rename(self.root / "moved")
+            self.make(self.backup)
+            return identity
+
+        with mock.patch("cleanback.deletion._identity_in", swap):
+            self.assertIsNotNone(delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+    def test_a_directory_that_changed_since_the_validation_stays(self):
+        identity = identity_of(self.root, self.backup)
+        time.sleep(0.05)
+        (self.backup / "late").write_text("1", encoding="utf-8")
+        self.assertIn("changed since", delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+    def test_a_backup_with_something_mounted_in_it_stays(self):
+        self.make(self.backup / "a b\rc")
+        identity = identity_of(self.root, self.backup)
+        mounts = self.root / "mountinfo"
+        point = str(self.backup.resolve() / "a b\rc").replace(" ", "\\040")
+        mounts.write_bytes(f"36 35 98:0 / {point} rw - ext4 /dev/x\ry rw\n".encode())
+        with mock.patch("cleanback.deletion.MOUNTS", mounts):
+            self.assertIn("mounted", delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+    def test_a_link_inside_the_backup_goes_without_its_target(self):
+        (self.backup / "file").symlink_to(self.foreign / "data")
+        (self.backup / "folder").symlink_to(self.foreign)
+        self.make(self.backup / "inner")
+        identity = identity_of(self.root, self.backup)
+        self.assertIsNone(delete_path(self.root, self.backup, identity))
+        self.assertFalse(self.backup.exists())
+        self.assertTrue((self.foreign / "data").exists())
+
     def test_a_backup_nested_too_deep_is_reported(self):
+        self.make(self.backup / "inner")
         identity = identity_of(self.root, self.backup)
         with mock.patch("shutil.rmtree", side_effect=RecursionError("too deep")):
             self.assertEqual(delete_path(self.root, self.backup, identity), "too deep")
@@ -104,10 +144,17 @@ class RunTests(Folders):
 
     def test_an_id_cannot_leave_the_root(self):
         (self.root / "LINKED").symlink_to(self.outside)
-        for name in ("../outside", str(self.outside), "LINKED"):
+        self.make(self.outside / "sub" / "backup-docker-to-local" / "changed")
+        for name in ("../outside", str(self.outside), "LINKED", "LINKED/sub"):
             with self.subTest(name):
                 self.assertEqual(self.clean("--id", name)[0], 2)
                 self.assertTrue((self.foreign / "data").exists())
+
+    def test_an_id_may_name_a_folder_further_down(self):
+        nested = self.make(self.root / "HOST" / "sub" / "backup-docker-to-local" / "changed")
+        self.assertEqual(self.clean("--id", "HOST/sub")[0], 0)
+        self.assertFalse(nested.exists())
+        self.assertTrue(self.backup.exists())
 
     def test_a_name_that_is_no_text_does_not_stop_the_run(self):
         os.mkdir(os.fsencode(self.backups) + b"/\xff")
