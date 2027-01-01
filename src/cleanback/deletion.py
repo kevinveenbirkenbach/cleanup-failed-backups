@@ -46,6 +46,24 @@ def _parent_of(backups_root: Path, subdir: Path) -> Iterator[int]:
         os.close(held)
 
 
+@contextmanager
+def opened(backups_root: Path, subdir: Path) -> Iterator[int]:
+    """
+    Yields:
+        A descriptor of subdir, reached without following a link, else OSError.
+    """
+    with _parent_of(backups_root, subdir) as parent, _held(parent, subdir.name) as own:
+        yield own
+
+
+def identity_by(descriptor: int) -> Identity:
+    """
+    Returns:
+        Device, inode and last change of the directory behind the descriptor.
+    """
+    return _identity(os.fstat(descriptor))
+
+
 def _identity(found: os.stat_result) -> Identity:
     # A new directory can get the inode number of a deleted one, the time of its last change it cannot.
     return found.st_dev, found.st_ino, found.st_ctime_ns
@@ -55,19 +73,6 @@ def _identity_in(parent: int, name: str) -> Identity:
     return _identity(os.stat(name, dir_fd=parent, follow_symlinks=False))
 
 
-def identity_of(backups_root: Path, subdir: Path) -> Optional[Identity]:
-    """
-    Returns:
-        Device, inode and last change of the directory; None when it cannot
-        be reached without following a link.
-    """
-    try:
-        with _parent_of(backups_root, subdir) as parent:
-            return _identity_in(parent, subdir.name)
-    except OSError:
-        return None
-
-
 def delete_path(
     backups_root: Path, path: Path, identity: Optional[Identity]
 ) -> Optional[str]:
@@ -75,7 +80,7 @@ def delete_path(
     Args:
         backups_root: Folder the deletion must not leave.
         path: Directory below it.
-        identity: What identity_of() said before the validation.
+        identity: What identity_by() said of the directory that was validated.
 
     Returns:
         None when the directory is gone, else why it is still there.
@@ -85,7 +90,7 @@ def delete_path(
             unread = _unreadable_in(f"/proc/self/fd/{own}")
             # Reading a large backup takes long, so the name is compared only after it.
             if identity is None or not (
-                _identity(os.fstat(own)) == _identity_in(parent, path.name) == identity
+                identity_by(own) == _identity_in(parent, path.name) == identity
             ):
                 return "it is not the directory that was validated, or it changed since"
             if unread:

@@ -18,7 +18,7 @@ def main():
     p.add_argument("--validate", action="store_true")
     args = p.parse_args()
 
-    d = pathlib.Path(args.path)
+    d = pathlib.Path(args.path).resolve()
     name = d.name.lower()
 
     if "timeout" in name:

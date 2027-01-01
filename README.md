@@ -150,6 +150,7 @@ cleanback \
 * **Links below the backups root are never followed**: a linked folder is left out, and `--id` cannot leave the root
 * Only the directory that was validated is deleted: when another one took its place before the deletion begins, or an entry was added or taken out directly in it, the files stay
 * A backup in which **something is mounted** stays
+* `dirval` gets the opened directory as `/proc/self/fd/<number>` and not its name, so it judges the one that would be deleted. A program given with `--dirval-cmd` has to keep that descriptor open when it starts another one; `sudo` closes it, and the backup then stays
 * An invalid backup with a folder that **cannot be listed** stays, because its verdict proves nothing; whether each file can be read is not checked
 * Control characters in names and in the output of `dirval` are shown escaped
 * Tests never touch the host filesystem (E2E tests run inside Docker only)

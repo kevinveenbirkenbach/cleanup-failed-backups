@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -12,9 +13,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from cleanback import __main__ as main  # noqa: E402
-from cleanback.deletion import delete_path, identity_of, shown  # noqa: E402
+from cleanback.deletion import delete_path, identity_by, opened, shown  # noqa: E402
 
 STAND_IN = Path(__file__).with_name("dirval_stand_in")
+
+
+def identity_of(root, path):
+    with opened(root, path) as own:
+        return identity_by(own)
 
 
 class Folders(unittest.TestCase):
@@ -151,6 +157,38 @@ class RunTests(Folders):
     def test_a_linked_leaf_takes_no_place_of_the_backups_to_keep(self):
         (self.backups / "latest").symlink_to(self.backup)
         self.clean("--all", "--force-keep", "1")
+        self.assertTrue(self.backup.exists())
+
+    def test_a_link_that_cannot_be_followed_does_not_stop_the_run(self):
+        (self.root / "ENDLESS").symlink_to("x" * 300)
+        (self.backups / "endless").symlink_to("x" * 300)
+        rc, out = self.clean()
+        self.assertEqual(rc, 0, msg=out)
+        self.assertFalse(self.backup.exists())
+
+    def test_dirval_judges_the_directory_that_would_be_deleted(self):
+        judged = []
+
+        def swapped(command, **_options):
+            self.backups.rename(self.root / "moved")
+            self.make(self.backup)
+            judged.append(os.path.samefile(command[1], self.root / "moved" / "changed"))
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch("cleanback.validation.subprocess.run", swapped):
+            self.clean()
+        self.assertEqual(judged, [True])
+
+    def test_a_name_with_a_line_break_forges_no_verdict(self):
+        name = "crash\nValidation failed"
+        self.make(self.backups / name)
+        rc, out = self.clean()
+        self.assertEqual(rc, 1, msg=out)
+        self.assertTrue((self.backups / name / "data").exists())
+        self.assertFalse(self.backup.exists())
+
+    def test_no_workers_is_a_wrong_call(self):
+        self.assertEqual(self.clean("--all", "--workers", "0")[0], 2)
         self.assertTrue(self.backup.exists())
 
     def test_an_id_cannot_leave_the_root(self):

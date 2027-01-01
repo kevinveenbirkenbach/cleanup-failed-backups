@@ -8,7 +8,7 @@ Validates backup subdirectories under:
 - <BACKUPS_ROOT>/*/backup-docker-to-local             (when --all is used)
 
 For each subdirectory:
-- Runs `dirval <subdir> --validate`.
+- Runs `dirval <opened directory> --validate`.
 - If dirval says that the validation failed, it lists the contents and asks
   whether to delete. Any other answer of dirval deletes nothing.
 - With --yes, deletions happen automatically (no prompt).
@@ -22,24 +22,14 @@ from __future__ import annotations
 
 import argparse
 import multiprocessing
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List, Optional
 
-from cleanback.deletion import Identity, delete_path, identity_of, shown
-
-
-@dataclass(frozen=True)
-class ValidationResult:
-    subdir: Path
-    ok: bool
-    returncode: int
-    stderr: str
-    stdout: str
+from cleanback.deletion import delete_path, shown
+from cleanback.validation import ValidationResult, run_dirval_validate
 
 
 def _sorted_timestamp_subdirs(path: Path) -> List[Path]:
@@ -49,7 +39,7 @@ def _sorted_timestamp_subdirs(path: Path) -> List[Path]:
 
 
 def _is_own_dir(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink()
+    return not path.is_symlink() and path.is_dir()
 
 
 def _apply_force_keep(subdirs: List[Path], force_keep: int) -> List[Path]:
@@ -106,52 +96,8 @@ def discover_target_subdirs(
     return targets
 
 
-def run_dirval_validate(
-    subdir: Path, dirval_cmd: str, timeout: float
-) -> ValidationResult:
-    """
-    Execute dirval:
-        <dirval_cmd> "<SUBDIR>" --validate
-    Return ValidationResult with ok = (returncode == 0).
-    """
-    cmd = [dirval_cmd, str(subdir.absolute()), "--validate"]
-    try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-            text=True,
-            errors="backslashreplace",
-            timeout=timeout,
-        )
-        return ValidationResult(
-            subdir=subdir,
-            ok=(proc.returncode == 0),
-            returncode=proc.returncode,
-            stderr=(proc.stderr or "").strip(),
-            stdout=(proc.stdout or "").strip(),
-        )
-    except subprocess.TimeoutExpired:
-        return ValidationResult(
-            subdir=subdir,
-            ok=False,
-            returncode=124,
-            stderr=f"dirval timed out after {timeout}s",
-            stdout="",
-        )
-    except OSError as error:
-        return ValidationResult(
-            subdir=subdir,
-            ok=False,
-            returncode=127,
-            stderr=f"dirval cannot be started (dirval-cmd: {dirval_cmd}): {error}",
-            stdout="",
-        )
-
-
 def parallel_validate(
-    subdirs: List[Path], dirval_cmd: str, workers: int, timeout: float
+    backups_root: Path, subdirs: List[Path], dirval_cmd: str, workers: int, timeout: float
 ) -> List[ValidationResult]:
     results: List[ValidationResult] = []
     if not subdirs:
@@ -164,7 +110,7 @@ def parallel_validate(
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         future_map = {
-            pool.submit(run_dirval_validate, sd, dirval_cmd, timeout): sd
+            pool.submit(run_dirval_validate, backups_root, sd, dirval_cmd, timeout): sd
             for sd in subdirs
         }
         for fut in as_completed(future_map):
@@ -201,10 +147,7 @@ def confirm(prompt: str) -> bool:
 
 
 def process_deletions(
-    failures: List[ValidationResult],
-    assume_yes: bool,
-    backups_root: Path,
-    identities: Dict[Path, Optional[Identity]],
+    failures: List[ValidationResult], assume_yes: bool, backups_root: Path
 ) -> int:
     deleted_count = 0
     for res in failures:
@@ -222,7 +165,7 @@ def process_deletions(
             continue
 
         print(f"Deleting: {shown(res.subdir)}")
-        reason = delete_path(backups_root, res.subdir, identities[res.subdir])
+        reason = delete_path(backups_root, res.subdir, res.identity)
         if reason is None:
             print(f"Deleted: {shown(res.subdir)}")
             deleted_count += 1
@@ -333,6 +276,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
 
     try:
+        if args.workers < 1:
+            raise ValueError("--workers must be >= 1")
         subdirs = discover_target_subdirs(
             args.backups_root,
             args.backup_id,
@@ -347,8 +292,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("No subdirectories to validate. Nothing to do.")
         return 0
 
-    identities = {subdir: identity_of(args.backups_root, subdir) for subdir in subdirs}
-    results = parallel_validate(subdirs, args.dirval_cmd, args.workers, args.timeout)
+    results = parallel_validate(
+        args.backups_root, subdirs, args.dirval_cmd, args.workers, args.timeout
+    )
 
     invalids = [r for r in results if _is_invalid(r)]
     timeouts = [r for r in results if _is_timeout(r)]
@@ -359,12 +305,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     deleted = 0
     if invalids:
         print(f"\n{len(invalids)} directory(ies) are invalid (dirval rc=1).")
-        deleted = process_deletions(
-            invalids, args.yes, args.backups_root, identities
-        )
+        deleted = process_deletions(invalids, args.yes, args.backups_root)
 
-    ok_count = sum(1 for r in results if r.ok)
-    summary = f"\nSummary: deleted={deleted}, invalid={len(invalids)}, ok={ok_count}"
+    summary = f"\nSummary: deleted={deleted}, invalid={len(invalids)}, ok={sum(r.ok for r in results)}"
 
     if unstamped:
         print("\nBackups that nobody can validate:")

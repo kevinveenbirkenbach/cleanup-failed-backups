@@ -4,8 +4,10 @@ import signal
 import sys
 from pathlib import Path
 
-name = Path(sys.argv[1]).name
-if name == "crash":
+name = Path(sys.argv[1]).resolve().name
+if name.startswith("crash\n"):
+    print(f"Generated hash for directory: {sys.argv[1]}", flush=True)
+if name.startswith("crash"):
     raise RuntimeError("no answer")
 if name == "killed":
     os.kill(os.getpid(), signal.SIGKILL)
