@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 
-FAKE_TIMEOUT_SLEEP = 0.3
-SHORT_TIMEOUT = "0.1"
+FAKE_TIMEOUT_SLEEP = 60
+SHORT_TIMEOUT = "3"
 
 
 FAKE_DIRVAL = f"""#!/usr/bin/env python3
@@ -19,7 +19,7 @@ def main():
     p.add_argument("--validate", action="store_true")
     args = p.parse_args()
 
-    d = pathlib.Path(args.path)
+    d = pathlib.Path(args.path).resolve()
     name = d.name.lower()
 
     if "timeout" in name:
@@ -31,7 +31,7 @@ def main():
         print("ok")
         return 0
 
-    print("failed")
+    print("Validation failed. The hash value does not match.")
     return 1
 
 if __name__ == "__main__":

@@ -54,6 +54,7 @@ pip install -e .
 ## 🔧 Requirements
 
 * Python **3.8+**
+* Linux, with `/proc` mounted
 * Read/write access to the backups root directory tree (e.g. `/Backups`)
 * `dirval` (installed automatically via pip dependency)
 
@@ -106,10 +107,11 @@ Scans:
 | `--dirval-cmd <cmd>` | Path or name of `dirval` executable (default: `dirval`)                               |
 | `--workers <n>`      | Number of parallel validator workers (default: CPU count, minimum 2)                  |
 | `--timeout <sec>`    | Per-directory validation timeout in seconds (float supported, default: `300.0`)       |
-| `--yes`              | Non-interactive mode: automatically delete **invalid** backups (dirval rc=1 only)     |
-| `--force-keep <n>`   | In `--all` mode: skip the last *n* timestamp subdirectories inside each backup folder |
+| `--yes`              | Non-interactive mode: automatically delete **invalid** backups only                  |
+| `--force-keep <n>`   | Skip the last *n* timestamp subdirectories, sorted by name, inside each backup folder |
 
 > **Note:** Backups affected by timeouts or infrastructure errors are **never deleted automatically**, even when `--yes` is used.
+> `dirval` may read every file of a backup, so choose `--timeout` by the size of the largest one.
 
 ---
 
@@ -139,11 +141,18 @@ cleanback \
 ## 🔒 Safety & Design Notes
 
 * **Validation and deletion are strictly separated**
-* Only backups explicitly marked **invalid by `dirval`** are eligible for deletion
+* Only backups explicitly marked **invalid by `dirval`** are eligible for deletion: exit code 1 together with the sentence `Validation failed`
+* Backups **without a usable stamp** (exit code 3) are listed and stay
 * **Timeouts and infrastructure errors are NOT treated as invalid backups**
 * Backups affected by timeouts are **never deleted automatically**
-* Infrastructure problems (timeouts, missing `dirval`) cause a **non-zero exit code**
+* Infrastructure problems (timeouts, a missing or a crashed `dirval`) cause a **non-zero exit code**
 * Deletions require confirmation unless `--yes` is specified
+* **Links below the backups root are never followed**: a linked folder is left out, and `--id` cannot leave the root
+* Only the directory that was validated is deleted: when another one took its place before the deletion begins, or an entry was added or taken out directly in it, the files stay
+* A backup in which **something is mounted** stays
+* `dirval` gets the opened directory as `/proc/self/fd/<number>` and not its name, so it judges the one that would be deleted. A program given with `--dirval-cmd` has to keep that descriptor open when it starts another one; `sudo` closes it, and the backup then stays
+* An invalid backup with a folder that **cannot be listed** stays, because its verdict proves nothing; that includes a folder whose full path is longer than the system allows. Whether each file can be read is not checked
+* Control characters in names and in the output of `dirval` are shown escaped
 * Tests never touch the host filesystem (E2E tests run inside Docker only)
 
 This design makes `cleanback` safe for unattended operation on production systems.
@@ -156,8 +165,8 @@ This design makes `cleanback` safe for unattended operation on production system
 
 | Exit code | Meaning                                                            |
 | --------- | ------------------------------------------------------------------ |
-| `0`       | All backups valid, or invalid backups were successfully removed    |
-| `1`       | Validation infrastructure problem (e.g. timeout, missing `dirval`) |
+| `0`       | No validation infrastructure problem. An invalid backup is still there when its deletion failed or was declined: compare `deleted` and `invalid` in the summary. Backups without a usable stamp are only listed |
+| `1`       | Validation infrastructure problem (timeout, missing or crashed `dirval`) |
 | `2`       | CLI usage or configuration error                                   |
 
 This makes the tool suitable for **CI pipelines**, **systemd services**, and other automation.
