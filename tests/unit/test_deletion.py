@@ -69,7 +69,7 @@ class DeletePathTests(Folders):
     def test_a_directory_swapped_in_while_the_backup_is_read_stays(self):
         identity = identity_of(self.root, self.backup)
 
-        def swap(_folder):
+        def swap(*_spellings):
             self.backup.rename(self.root / "moved")
             self.make(self.backup)
             return []
@@ -138,6 +138,18 @@ class DeletePathTests(Folders):
         locked = self.make(self.backup / "locked")
         locked.chmod(0)
         self.addCleanup(locked.chmod, 0o700)
+        identity = identity_of(self.root, self.backup)
+        self.assertIn("cannot be read", delete_path(self.root, self.backup, identity))
+        self.assertTrue((self.backup / "data").exists())
+
+    def test_a_backup_with_a_folder_beyond_the_path_limit_stays(self):
+        limit = os.pathconf(self.backup, "PC_PATH_MAX")
+        with opened(self.root, self.backup) as own:
+            deep = f"/proc/self/fd/{own}"
+            while len(deep) + 200 < limit:
+                deep += "/" + "x" * 99
+            deep += "/" + "y" * (limit - len(deep) - 12)
+            os.makedirs(deep)
         identity = identity_of(self.root, self.backup)
         self.assertIn("cannot be read", delete_path(self.root, self.backup, identity))
         self.assertTrue((self.backup / "data").exists())

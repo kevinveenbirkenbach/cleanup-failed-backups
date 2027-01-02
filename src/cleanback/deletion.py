@@ -87,7 +87,8 @@ def delete_path(
     """
     try:
         with _parent_of(backups_root, path) as parent, _held(parent, path.name) as own:
-            unread = _unreadable_in(f"/proc/self/fd/{own}")
+            # A folder beyond the path limit is missing in a stamp made by the real path, yet the shorter /proc path reaches it.
+            unread = _unreadable_in(f"/proc/self/fd/{own}", os.path.abspath(path))
             # Reading a large backup takes long, so the name is compared only after it.
             if identity is None or not (
                 identity_by(own) == _identity_in(parent, path.name) == identity
@@ -140,8 +141,13 @@ def _empty(folder: int) -> None:
             os.unlink(name, dir_fd=folder)
 
 
-def _unreadable_in(folder: str) -> List[OSError]:
+def _unreadable_in(*spellings: str) -> List[OSError]:
+    """
+    Args:
+        spellings: Paths that lead to the same folder.
+    """
     errors: List[OSError] = []
-    for _ in os.walk(folder, onerror=errors.append):
-        pass
+    for folder in spellings:
+        for _ in os.walk(folder, onerror=errors.append):
+            pass
     return errors
